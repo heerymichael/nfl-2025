@@ -1,0 +1,392 @@
+# FFPC SF Draft Board Module
+
+draft_board_ui <- function(id) {
+  ns <- NS(id)
+  
+  tagList(
+    div(class = "control-panel",
+        div(class = "control-section",
+            h2(class = "section-header", "Draft Settings"),
+            div(class = "control-row",
+                div(class = "form-group",
+                    tags$label("My Draft Spot", class = "dashed-label"),
+                    numericInput(ns("draft_spot"), NULL, value = 1, min = 1, max = 12, step = 1)
+                ),
+                div(class = "form-group",
+                    tags$label("Team Filter", class = "dashed-label"),
+                    selectInput(ns("team_filter"), NULL, 
+                                choices = c("None" = "none"),
+                                selected = "none")
+                ),
+                div(class = "form-group",
+                    tags$label("Import Rankings", class = "dashed-label"),
+                    fileInput(ns("rankings_file"), NULL, 
+                              accept = c(".csv"))
+                ),
+                div(class = "form-group",
+                    actionButton(ns("reset_board"), "Reset Board", 
+                                 class = "btn-primary",
+                                 style = "margin-top: 28px;")
+                )
+            )
+        )
+    ),
+    div(class = "results-panel",
+        div(class = "results-header",
+            h3(class = "results-title", "Draft Board"),
+            div(
+              span(class = "stat-label", "Players Remaining: "),
+              textOutput(ns("players_remaining"), inline = TRUE)
+            )
+        ),
+        reactableOutput(ns("draft_table"))
+    )
+  )
+}
+
+draft_board_server <- function(id, player_data) {
+  moduleServer(id, function(input, output, session) {
+    ns <- session$ns
+    
+    # Store draft data
+    draft_data <- reactiveVal(NULL)
+    drafted_players <- reactiveVal(character(0))
+    
+    # Load rankings file
+    observeEvent(input$rankings_file, {
+      req(input$rankings_file)
+      
+      tryCatch({
+        rankings <- read.csv(input$rankings_file$datapath, stringsAsFactors = FALSE)
+        
+        # Match with player_data for headshots
+        if (!is.null(player_data())) {
+          pd <- player_data()
+          rankings$headshot_url <- sapply(rankings$PLAYER, function(name) {
+            match_row <- pd[pd$player == name, ]
+            if (nrow(match_row) > 0) {
+              match_row$headshot_url[1]
+            } else {
+              "https://a.espncdn.com/combiner/i?img=/i/headshots/nophoto.png"
+            }
+          })
+          
+          rankings$team_bg_color <- sapply(rankings$PLAYER, function(name) {
+            match_row <- pd[pd$player == name, ]
+            if (nrow(match_row) > 0) {
+              match_row$team_bg_color[1]
+            } else {
+              "#cccccc"
+            }
+          })
+        } else {
+          rankings$headshot_url <- "https://a.espncdn.com/combiner/i?img=/i/headshots/nophoto.png"
+          rankings$team_bg_color <- "#cccccc"
+        }
+        
+        rankings$drafted <- FALSE
+        draft_data(rankings)
+        drafted_players(character(0))
+        
+        # Update team filter choices
+        teams <- sort(unique(rankings$TEAM[rankings$TEAM != ""]))
+        updateSelectInput(session, "team_filter", 
+                          choices = c("None" = "none", teams))
+        
+      }, error = function(e) {
+        showNotification(paste("Error loading file:", e$message), type = "error")
+      })
+    })
+    
+    # Calculate pick positions for snake draft
+    calculate_my_picks <- function(draft_spot, total_players, players_remaining) {
+      picks <- integer(0)
+      picks_light_before <- integer(0)
+      picks_light_after <- integer(0)
+      
+      total_drafted <- total_players - players_remaining
+      
+      for (round in 1:20) {
+        if (round %% 2 == 1) {  # Odd rounds
+          pick_num <- (round - 1) * 12 + draft_spot
+        } else {  # Even rounds - snake
+          pick_num <- (round - 1) * 12 + (13 - draft_spot)
+        }
+        
+        adjusted_pick <- pick_num - total_drafted
+        if (adjusted_pick > 0 && adjusted_pick <= players_remaining) {
+          picks <- c(picks, adjusted_pick)
+          
+          # Light highlights before
+          if (adjusted_pick - 2 > 0) picks_light_before <- c(picks_light_before, adjusted_pick - 2)
+          if (adjusted_pick - 1 > 0) picks_light_before <- c(picks_light_before, adjusted_pick - 1)
+          
+          # Light highlights after
+          if (adjusted_pick + 1 <= players_remaining) picks_light_after <- c(picks_light_after, adjusted_pick + 1)
+          if (adjusted_pick + 2 <= players_remaining) picks_light_after <- c(picks_light_after, adjusted_pick + 2)
+        }
+      }
+      
+      list(
+        my_picks = unique(picks),
+        light_before = unique(picks_light_before),
+        light_after = unique(picks_light_after)
+      )
+    }
+    
+    # Output: Players remaining count
+    output$players_remaining <- renderText({
+      req(draft_data())
+      data <- draft_data()
+      remaining <- sum(!data$drafted)
+      paste0(remaining)
+    })
+    
+    # Output: Draft table
+    output$draft_table <- renderReactable({
+      req(draft_data())
+      
+      data <- draft_data()
+      available <- data[!data$drafted, ]
+      
+      if (nrow(available) == 0) {
+        return(NULL)
+      }
+      
+      # Calculate pick positions
+      draft_spot <- input$draft_spot
+      if (is.null(draft_spot)) draft_spot <- 1
+      
+      pick_info <- calculate_my_picks(draft_spot, nrow(data), nrow(available))
+      
+      # Team filter
+      team_filter <- input$team_filter
+      if (is.null(team_filter)) team_filter <- "none"
+      
+      reactable(
+        available,
+        defaultPageSize = 50,
+        highlight = TRUE,
+        bordered = TRUE,
+        onClick = JS("function(rowInfo, column) {
+          if (window.Shiny) {
+            Shiny.setInputValue('draft_board-remove_player', {
+              player: rowInfo.original.PLAYER,
+              index: rowInfo.index,
+              timestamp: new Date().getTime()
+            });
+          }
+        }"),
+        defaultColDef = colDef(
+          headerStyle = list(
+            background = "#000",
+            color = "#fff",
+            fontWeight = "700",
+            textTransform = "uppercase",
+            fontSize = "1.2rem",
+            padding = "12px"
+          ),
+          style = list(
+            fontSize = "1.4rem",
+            padding = "10px"
+          )
+        ),
+        columns = list(
+          ADP_RANK = colDef(
+            name = "ADP RANK",
+            width = 100,
+            align = "center",
+            style = function(value, index) {
+              base_style <- list(fontWeight = "700")
+              
+              # My picks - dark highlight
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              # Light before
+              else if (index %in% pick_info$light_before) {
+                base_style$background <- "#fff4cc"
+              }
+              # Light after
+              else if (index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          ADP = colDef(
+            name = "ADP",
+            width = 80,
+            align = "center",
+            format = colFormat(digits = 1),
+            style = function(value, index) {
+              base_style <- list()
+              
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          ETR_RANK = colDef(
+            name = "ETR RANK",
+            width = 100,
+            align = "center",
+            style = function(value, index) {
+              base_style <- list()
+              
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          PLAYER = colDef(
+            name = "PLAYER",
+            minWidth = 200,
+            cell = function(value, index) {
+              headshot_url <- available$headshot_url[index]
+              team_bg <- available$team_bg_color[index]
+              
+              div(
+                style = "display: flex; align-items: center; gap: 12px;",
+                div(
+                  class = "player-headshot-container",
+                  style = "width: 50px; height: 50px; margin: 0;",
+                  div(
+                    class = "player-headshot-bg",
+                    style = sprintf("background-color: %s;", team_bg)
+                  ),
+                  tags$img(
+                    src = headshot_url,
+                    class = "player-headshot",
+                    style = "width: 100%; height: 100%; border-width: 3px;"
+                  )
+                ),
+                div(
+                  style = "font-weight: 700; font-size: 1.5rem;",
+                  value
+                )
+              )
+            },
+            style = function(value, index) {
+              base_style <- list()
+              
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+              }
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          TEAM = colDef(
+            name = "TEAM",
+            width = 80,
+            align = "center",
+            style = function(value, index) {
+              base_style <- list(fontWeight = "700")
+              
+              # Team filter highlight (light blue)
+              if (team_filter != "none" && value == team_filter) {
+                base_style$background <- "#cce5ff"
+              }
+              
+              # My picks override
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              # Light picks
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                if (team_filter != "none" && value == team_filter) {
+                  base_style$background <- "#cce5ff"
+                } else {
+                  base_style$background <- "#fff4cc"
+                }
+              }
+              
+              base_style
+            }
+          ),
+          POSITION = colDef(
+            name = "POSITION",
+            width = 100,
+            align = "center",
+            style = function(value, index) {
+              base_style <- list(fontWeight = "700")
+              
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          ADP_VALUE = colDef(
+            name = "ADP VALUE",
+            width = 120,
+            align = "center",
+            format = colFormat(digits = 1),
+            style = function(value, index) {
+              base_style <- list(fontWeight = "700")
+              
+              if (index %in% pick_info$my_picks) {
+                base_style$background <- "#ffb904"
+                base_style$fontWeight <- "900"
+              }
+              else if (index %in% pick_info$light_before || index %in% pick_info$light_after) {
+                base_style$background <- "#fff4cc"
+              }
+              
+              base_style
+            }
+          ),
+          headshot_url = colDef(show = FALSE),
+          team_bg_color = colDef(show = FALSE),
+          drafted = colDef(show = FALSE)
+        )
+      )
+    })
+    
+    # Remove player on click
+    observeEvent(input$remove_player, {
+      req(draft_data(), input$remove_player$player)
+      
+      data <- draft_data()
+      player_name <- input$remove_player$player
+      
+      data$drafted[data$PLAYER == player_name] <- TRUE
+      drafted_players(c(drafted_players(), player_name))
+      draft_data(data)
+    })
+    
+    # Reset board
+    observeEvent(input$reset_board, {
+      req(draft_data())
+      
+      data <- draft_data()
+      data$drafted <- FALSE
+      draft_data(data)
+      drafted_players(character(0))
+    })
+  })
+}

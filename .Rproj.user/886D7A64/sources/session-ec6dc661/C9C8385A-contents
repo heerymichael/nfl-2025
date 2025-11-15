@@ -1,0 +1,146 @@
+# Utility Functions
+# Helper functions for the DFS Optimizer app
+
+#' Null coalescing operator
+#' @param a First value
+#' @param b Fallback value if a is NULL or empty
+`%||%` <- function(a, b) {
+  if (is.null(a) || length(a) == 0) b else a
+}
+
+#' Format salary for display
+#' @param salary Numeric salary value
+#' @return Formatted string
+format_salary <- function(salary) {
+  sprintf("$%s", format(salary, big.mark = ","))
+}
+
+#' Format projection for display
+#' @param projection Numeric projection value
+#' @return Formatted string
+format_projection <- function(projection) {
+  sprintf("%.1f", projection)
+}
+
+#' Create player headshot HTML element
+#' @param headshot_url URL to player headshot image
+#' @param team_color Background color (hex)
+#' @param size Size of container ("small" for lineup cards, "normal" for exposure cards)
+#' @param position Player position (to detect DST)
+#' @param team Team abbreviation (for DST logo)
+#' @return HTML div with circular headshot
+create_headshot_html <- function(headshot_url, team_color, size = "normal", position = NULL, team = NULL) {
+  
+  container_class <- if (size == "small") "lineup-player-headshot-container" else "player-headshot-container"
+  img_class <- if (size == "small") "lineup-player-headshot" else "player-headshot"
+  
+  # Default values if missing
+  team_color <- team_color %||% "#E0E0E0"
+  
+  # Use team logo for DST positions
+  if (!is.null(position) && position == "DST" && !is.null(team)) {
+    headshot_url <- sprintf("logos/%s.webp", team)
+  } else {
+    headshot_url <- headshot_url %||% "https://a.espncdn.com/combiner/i?img=/i/headshots/nophoto.png"
+  }
+  
+  div(class = container_class,
+      style = sprintf("background-color: %s; border-radius: 50%%;", team_color),
+      tags$img(src = headshot_url, class = img_class, 
+               onerror = "this.src='https://a.espncdn.com/combiner/i?img=/i/headshots/nophoto.png'")
+  )
+}
+
+#' Create matchup display HTML
+#' @param team Player's team
+#' @param opponent Opponent team  
+#' @param home Is player's team at home (TRUE/FALSE/1/0/"TRUE"/"FALSE")
+#' @return HTML div with matchup (always away @ home, player's team in bold)
+create_matchup_html <- function(team, opponent = NULL, home = TRUE) {
+  
+  # If no opponent data, just show team
+  if (is.null(opponent) || is.na(opponent) || opponent == "") {
+    return(
+      div(style = "font-size: 1.5rem; color: #999; margin-top: 0.3rem;",
+          span(style = "font-weight: 700;", team))
+    )
+  }
+  
+  # Convert home to boolean - handle all possible input types
+  # Check for FALSE cases first
+  if (identical(home, FALSE) || home == 0 || home == "FALSE" || home == "false") {
+    is_home <- FALSE
+  } else if (identical(home, TRUE) || home == 1 || home == "TRUE" || home == "true") {
+    is_home <- TRUE
+  } else {
+    is_home <- TRUE  # Default to TRUE if ambiguous
+  }
+  
+  # DEBUG: Print values (uncomment to debug)
+  cat(sprintf("Team: %s, Opponent: %s, Home: %s (type: %s), is_home: %s\n", 
+              team, opponent, home, typeof(home), is_home))
+  
+  # Determine which team is away and which is home
+  if (!is_home) {
+    # Player's team is AWAY
+    away_team <- team
+    home_team <- opponent
+  } else {
+    # Player's team is HOME
+    away_team <- opponent
+    home_team <- team
+  }
+  
+  # DEBUG: Print result (uncomment to debug)
+  cat(sprintf("  -> Display: %s @ %s (player team: %s)\n", away_team, home_team, team))
+  
+  # Always display as: AWAY @ HOME
+  # Bold the player's team (wherever it appears)
+  div(style = "font-size: 1.5rem; color: #999; margin-top: 0.3rem;",
+      span(style = if (away_team == team) "font-weight: 700;" else "font-weight: 400;", away_team),
+      span(" @ "),
+      span(style = if (home_team == team) "font-weight: 700;" else "font-weight: 400;", home_team)
+  )
+}
+
+#' Get full team name from abbreviation
+#' @param abbr Team abbreviation
+#' @return Full team name
+get_team_full_name <- function(abbr) {
+  team_names <- c(
+    "ARI" = "Arizona Cardinals",
+    "ATL" = "Atlanta Falcons",
+    "BAL" = "Baltimore Ravens",
+    "BUF" = "Buffalo Bills",
+    "CAR" = "Carolina Panthers",
+    "CHI" = "Chicago Bears",
+    "CIN" = "Cincinnati Bengals",
+    "CLE" = "Cleveland Browns",
+    "DAL" = "Dallas Cowboys",
+    "DEN" = "Denver Broncos",
+    "DET" = "Detroit Lions",
+    "GB" = "Green Bay Packers",
+    "HOU" = "Houston Texans",
+    "IND" = "Indianapolis Colts",
+    "JAX" = "Jacksonville Jaguars",
+    "KC" = "Kansas City Chiefs",
+    "LAC" = "Los Angeles Chargers",
+    "LAR" = "Los Angeles Rams",
+    "LV" = "Las Vegas Raiders",
+    "MIA" = "Miami Dolphins",
+    "MIN" = "Minnesota Vikings",
+    "NE" = "New England Patriots",
+    "NO" = "New Orleans Saints",
+    "NYG" = "New York Giants",
+    "NYJ" = "New York Jets",
+    "PHI" = "Philadelphia Eagles",
+    "PIT" = "Pittsburgh Steelers",
+    "SEA" = "Seattle Seahawks",
+    "SF" = "San Francisco 49ers",
+    "TB" = "Tampa Bay Buccaneers",
+    "TEN" = "Tennessee Titans",
+    "WAS" = "Washington Commanders"
+  )
+  
+  unname(team_names[abbr])
+}
